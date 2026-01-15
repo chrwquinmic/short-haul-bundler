@@ -1,0 +1,1538 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Short Haul Route Bundler (0–250 mi) – Prototype</title>
+
+  <!--
+    PROTOTYPE NOTES
+    - Leaflet: map
+    - Nominatim: city/state geocoding
+    - OSRM: routing + distance/time (NOT traffic-aware)
+
+    TWO LOADS:
+      Load A: Pickup A -> Drop A
+      Load B: Pickup B -> Drop B
+
+    Interleaving ON evaluates all feasible stop orders that respect:
+      Pickup A before Drop A
+      Pickup B before Drop B
+
+    FEATURES
+    - Buy rate inputs are treated as CARRIER BUY (cost)
+    - Optional CUSTOMER SELL (revenue) to calculate AGP
+    - Optional fuel + tolls estimate
+    - Drop trailer toggles per load:
+        - Drop trailer at Shipper => pickup dwell = 0
+        - Drop trailer at Consignee => unload dwell = 0
+
+    GTM VIEW
+    - Carrier route guiding (prototype)
+    - Market prioritization (editable)
+    - 30-day launch checklist (screenshot-ready)
+    - Exec impact estimator (prototype)
+  -->
+
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+
+  <style>
+    :root{
+      --chr-blue:#0096D6;
+      --chr-deep:#006EAA;
+      --bg:#0b1220;
+      --card:#101b33;
+      --text:#f3f6ff;
+      --muted:#b8c4e6;
+      --ok:#22c55e;
+      --warn:#f59e0b;
+      --bad:#ef4444;
+      --border:rgba(255,255,255,.12);
+    }
+
+    *{box-sizing:border-box}
+    body{
+      margin:0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji","Segoe UI Emoji";
+      background: radial-gradient(1200px 800px at 20% 0%, rgba(0,150,214,.28), transparent 60%),
+                  radial-gradient(900px 700px at 90% 10%, rgba(34,197,94,.12), transparent 55%),
+                  var(--bg);
+      color:var(--text);
+    }
+
+    header{
+      background: linear-gradient(90deg, var(--chr-deep), var(--chr-blue));
+      padding:18px 20px 14px;
+      border-bottom:1px solid rgba(255,255,255,.15);
+    }
+    .brand{display:flex;align-items:center;gap:12px;}
+    .logoMark{
+      width:34px;height:34px;
+      border:2px solid rgba(255,255,255,.85);
+      border-radius:10px;
+      display:grid;
+      place-items:center;
+      font-weight:800;
+      letter-spacing:.5px;
+    }
+    header h1{margin:0;font-size:18px;line-height:1.2;}
+    header p{margin:2px 0 0 0;color:rgba(255,255,255,.9);font-size:12px;}
+
+    .tabs{display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap;}
+    .tab{
+      cursor:pointer;
+      border:1px solid rgba(255,255,255,.18);
+      background: rgba(255,255,255,.10);
+      color: rgba(255,255,255,.92);
+      padding:9px 12px;
+      border-radius:999px;
+      font-weight:800;
+      font-size:12px;
+    }
+    .tab.active{
+      background: rgba(255,255,255,.20);
+      border-color: rgba(255,255,255,.28);
+    }
+
+    .view{max-width:1600px;margin:0 auto;}
+    .hidden{display:none !important;}
+
+    main{
+      display:grid;
+      grid-template-columns: 470px 1fr;
+      gap:16px;
+      padding:16px;
+      max-width:1600px;
+      margin:0 auto;
+    }
+
+    .card{
+      background: rgba(16,27,51,.85);
+      border:1px solid var(--border);
+      border-radius:16px;
+      box-shadow: 0 10px 30px rgba(0,0,0,.35);
+      overflow:hidden;
+    }
+
+    .cardHeader{
+      padding:14px 14px 12px 14px;
+      border-bottom:1px solid var(--border);
+      display:flex;
+      justify-content:space-between;
+      align-items:flex-start;
+      gap:12px;
+    }
+    .cardHeader h2{margin:0;font-size:14px;letter-spacing:.2px;}
+    .cardHeader .sub{margin:4px 0 0 0;font-size:12px;color:var(--muted);line-height:1.35;}
+
+    .pad{padding:14px;}
+
+    label{display:block;font-size:12px;color:var(--muted);margin:10px 0 6px;}
+
+    input, select{
+      width:100%;
+      padding:10px 12px;
+      border-radius:12px;
+      border:1px solid rgba(255,255,255,.16);
+      background: rgba(8,14,28,.65);
+      color:var(--text);
+      outline:none;
+    }
+    input::placeholder{color:rgba(184,196,230,.6)}
+
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+    .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;}
+
+    .btnRow{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;}
+    button{
+      cursor:pointer;
+      border:none;
+      padding:11px 12px;
+      border-radius:12px;
+      font-weight:800;
+      color:white;
+      background: linear-gradient(90deg, var(--chr-deep), var(--chr-blue));
+      box-shadow: 0 10px 20px rgba(0,150,214,.18);
+      flex:1;
+      min-width:160px;
+    }
+    button.secondary{
+      background: rgba(255,255,255,.08);
+      border:1px solid rgba(255,255,255,.15);
+      box-shadow:none;
+      font-weight:800;
+      color:var(--text);
+    }
+
+    .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;}
+    .chip{
+      font-size:12px;
+      padding:7px 10px;
+      border-radius:999px;
+      border:1px solid rgba(255,255,255,.14);
+      background: rgba(255,255,255,.06);
+      color:var(--muted);
+    }
+
+    .kpis{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px;}
+    .kpi{
+      border:1px solid rgba(255,255,255,.12);
+      background: rgba(255,255,255,.05);
+      border-radius:14px;
+      padding:12px;
+    }
+    .kpi .label{font-size:12px;color:var(--muted)}
+    .kpi .value{font-size:18px;font-weight:900;margin-top:4px}
+
+    .status{
+      margin-top:12px;
+      border-radius:14px;
+      padding:12px;
+      border:1px solid rgba(255,255,255,.12);
+      background: rgba(255,255,255,.05);
+    }
+    .status strong{display:block;margin-bottom:6px}
+    .status.ok{border-color: rgba(34,197,94,.35); background: rgba(34,197,94,.10)}
+    .status.warn{border-color: rgba(245,158,11,.35); background: rgba(245,158,11,.10)}
+    .status.bad{border-color: rgba(239,68,68,.35); background: rgba(239,68,68,.10)}
+
+    .banner{
+      display:none;
+      margin-top:10px;
+      border-radius:12px;
+      padding:10px 12px;
+      border:1px solid rgba(245,158,11,.35);
+      background: rgba(245,158,11,.12);
+      color: rgba(255,255,255,.92);
+      font-size:12px;
+      line-height:1.35;
+    }
+    .banner strong{font-weight:900;}
+
+    #map{height: calc(100vh - 120px); min-height:560px; width:100%;}
+
+    .small{font-size:12px;color:var(--muted);line-height:1.4}
+    .divider{height:1px;background:rgba(255,255,255,.12);margin:12px 0;}
+
+    .footerNote{font-size:11px;color:rgba(184,196,230,.85);margin-top:10px}
+
+    .sectionTitle{font-size:12px;color:rgba(243,246,255,.92);font-weight:900;margin-top:12px;}
+
+    .checkRow{
+      margin-top:10px;
+      padding:10px 12px;
+      border-radius:12px;
+      border:1px solid rgba(255,255,255,.12);
+      background: rgba(255,255,255,.05);
+      display:flex;
+      gap:10px;
+      align-items:flex-start;
+    }
+    .checkRow input{width:auto; margin-top:2px;}
+
+    .panelGrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+    .pillRow{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;}
+    .pill{font-size:12px;padding:7px 10px;border-radius:999px;border:1px solid rgba(255,255,255,.14);background: rgba(255,255,255,.06);color:var(--muted);}
+
+    .miniBtn{
+      cursor:pointer;
+      border:none;
+      padding:10px 12px;
+      border-radius:12px;
+      font-weight:900;
+      color:white;
+      background: linear-gradient(90deg, var(--chr-deep), var(--chr-blue));
+      box-shadow: 0 10px 20px rgba(0,150,214,.18);
+    }
+    .outBox{
+      width:100%;
+      min-height:96px;
+      border-radius:12px;
+      border:1px solid rgba(255,255,255,.14);
+      background: rgba(8,14,28,.55);
+      color:rgba(243,246,255,.92);
+      padding:10px 12px;
+      font-size:12px;
+      line-height:1.45;
+      white-space:pre-wrap;
+    }
+
+    @media (max-width: 980px){
+      main{grid-template-columns:1fr;}
+      #map{height:520px;}
+      .panelGrid{grid-template-columns:1fr;}
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="logoMark">CH</div>
+      <div>
+        <h1>Short Haul Route Bundler (Two-Load Planner)</h1>
+        <p>Two pickup/drop pairs • optimized stop order • time fit + AGP sanity check</p>
+      </div>
+    </div>
+
+    <div class="tabs" role="tablist" aria-label="Views">
+      <button id="tabPlanner" class="tab active" role="tab" aria-selected="true" aria-controls="planner">Planner</button>
+      <button id="tabGtm" class="tab" role="tab" aria-selected="false" aria-controls="gtm">GTM & Leadership</button>
+    </div>
+  </header>
+
+  <!-- PLANNER VIEW -->
+  <section id="planner" class="view">
+    <main>
+      <section class="card">
+        <div class="cardHeader">
+          <div>
+            <h2>Inputs</h2>
+            <div class="sub">Carrier Buy is cost. Add Customer Sell to compute AGP. Drop-trailer toggles can zero dwell to maximize drive time.</div>
+          </div>
+        </div>
+        <div class="pad">
+
+          <div class="sectionTitle">Load A</div>
+          <div class="row">
+            <div>
+              <label>Pickup A (City, State)</label>
+              <input id="pickA" placeholder="e.g., Joliet, IL" value="Joliet, IL" />
+            </div>
+            <div>
+              <label>Drop A (City, State)</label>
+              <input id="dropA" placeholder="e.g., Chicago, IL" value="Chicago, IL" />
+            </div>
+          </div>
+          <div class="row">
+            <div>
+              <label>Carrier Buy A ($) (cost)</label>
+              <input id="buyA" type="number" min="0" step="1" value="310" />
+            </div>
+            <div>
+              <label>Customer Sell A ($) (revenue)</label>
+              <input id="sellA" type="number" min="0" step="1" value="0" placeholder="enter sell to compute AGP" />
+            </div>
+          </div>
+          <div class="row">
+            <div class="checkRow" style="margin-top:8px;">
+              <input id="dropShipA" type="checkbox" />
+              <div class="small"><strong style="color:rgba(243,246,255,.92);">Drop trailer at Shipper (A)</strong><br/>Sets Pickup A dwell to 0 hours.</div>
+            </div>
+            <div class="checkRow" style="margin-top:8px;">
+              <input id="dropConsA" type="checkbox" />
+              <div class="small"><strong style="color:rgba(243,246,255,.92);">Drop trailer at Consignee (A)</strong><br/>Sets Drop A dwell to 0 hours.</div>
+            </div>
+          </div>
+
+          <div class="sectionTitle">Load B</div>
+          <div class="row">
+            <div>
+              <label>Pickup B (City, State)</label>
+              <input id="pickB" placeholder="e.g., Romeoville, IL" value="Romeoville, IL" />
+            </div>
+            <div>
+              <label>Drop B (City, State)</label>
+              <input id="dropB" placeholder="e.g., Madison, WI" value="Madison, WI" />
+            </div>
+          </div>
+          <div class="row">
+            <div>
+              <label>Carrier Buy B ($) (cost)</label>
+              <input id="buyB" type="number" min="0" step="1" value="350" />
+            </div>
+            <div>
+              <label>Customer Sell B ($) (revenue)</label>
+              <input id="sellB" type="number" min="0" step="1" value="0" placeholder="enter sell to compute AGP" />
+            </div>
+          </div>
+          <div class="row">
+            <div class="checkRow" style="margin-top:8px;">
+              <input id="dropShipB" type="checkbox" />
+              <div class="small"><strong style="color:rgba(243,246,255,.92);">Drop trailer at Shipper (B)</strong><br/>Sets Pickup B dwell to 0 hours.</div>
+            </div>
+            <div class="checkRow" style="margin-top:8px;">
+              <input id="dropConsB" type="checkbox" />
+              <div class="small"><strong style="color:rgba(243,246,255,.92);">Drop trailer at Consignee (B)</strong><br/>Sets Drop B dwell to 0 hours.</div>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="row3">
+            <div>
+              <label>Load time (hrs / pickup)</label>
+              <input id="loadHrs" type="number" min="0" step="0.25" value="2" />
+            </div>
+            <div>
+              <label>Unload time (hrs / drop)</label>
+              <input id="unloadHrs" type="number" min="0" step="0.25" value="2" />
+            </div>
+            <div>
+              <label>Shift length (hrs)</label>
+              <input id="shiftHrs" type="number" min="1" step="0.5" value="10" />
+            </div>
+          </div>
+
+          <div class="row">
+            <div>
+              <label>Traffic Factor (prototype)</label>
+              <select id="trafficFactor">
+                <option value="1.00">Normal (1.00×)</option>
+                <option value="1.10">Light (1.10×)</option>
+                <option value="1.20" selected>Moderate (1.20×)</option>
+                <option value="1.35">Heavy (1.35×)</option>
+              </select>
+            </div>
+            <div>
+              <label>Driver cost ($/hr) (optional)</label>
+              <input id="costPerHr" type="number" min="0" step="1" value="75" />
+            </div>
+          </div>
+
+          <label>Target pricing mode</label>
+          <select id="pricingMode">
+            <option value="daily" selected>Daily rate (recommended for bundles)</option>
+            <option value="hourly">Hourly</option>
+          </select>
+
+          <div class="checkRow">
+            <input id="allowInterleave" type="checkbox" />
+            <div class="small">
+              <strong style="color:rgba(243,246,255,.92);">Allow multi-stop / interleaving</strong><br/>
+              Evaluate routes like <span style="white-space:nowrap;">Pickup A → Pickup B → Drop A → Drop B</span>.
+            </div>
+          </div>
+
+          <div id="interleaveBanner" class="banner">
+            <strong>Heads up:</strong> Only use interleaving if your operations team approves multi-stop / interleaving for these loads.
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="sectionTitle">Optional variable cost estimate (subtract from AGP if you want)</div>
+          <div class="row3">
+            <div>
+              <label>Diesel price ($/gal)</label>
+              <input id="dieselPrice" type="number" min="0" step="0.01" value="3.46" />
+            </div>
+            <div>
+              <label>Truck MPG</label>
+              <input id="mpg" type="number" min="1" step="0.1" value="7.0" />
+            </div>
+            <div>
+              <label>EZPass tolls ($)</label>
+              <input id="tolls" type="number" min="0" step="0.01" value="0" />
+            </div>
+          </div>
+
+          <div class="btnRow">
+            <button id="runBtn">Build Route & Evaluate</button>
+            <button id="swapBtn" class="secondary">Swap Loads</button>
+            <button id="resetBtn" class="secondary">Reset</button>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="chips" aria-label="Assumptions">
+            <div class="chip">Carrier Buy = cost</div>
+            <div class="chip">AGP = Sell - Buy</div>
+            <div class="chip">Fuel/Tolls optional</div>
+          </div>
+
+          <div class="kpis">
+            <div class="kpi">
+              <div class="label">Optimized Stop Order</div>
+              <div id="routeOrder" class="value" style="font-size:14px;">—</div>
+            </div>
+            <div class="kpi">
+              <div class="label">Estimated Total Time</div>
+              <div id="totalTime" class="value">—</div>
+            </div>
+            <div class="kpi">
+              <div class="label">Total Miles</div>
+              <div id="totalMiles" class="value">—</div>
+            </div>
+            <div class="kpi">
+              <div class="label">Suggested Price (mode)</div>
+              <div id="suggestedPrice" class="value" style="font-size:14px;">—</div>
+            </div>
+
+            <div class="kpi">
+              <div class="label">Total Buy (A+B)</div>
+              <div id="buyTotal" class="value">—</div>
+            </div>
+            <div class="kpi">
+              <div class="label">Total Sell (A+B)</div>
+              <div id="sellTotal" class="value">—</div>
+            </div>
+            <div class="kpi">
+              <div class="label">AGP (Sell - Buy)</div>
+              <div id="agpTotal" class="value">—</div>
+            </div>
+            <div class="kpi">
+              <div class="label">Net after fuel+tolls (optional)</div>
+              <div id="netAfterVar" class="value" style="font-size:14px;">—</div>
+            </div>
+          </div>
+
+          <div id="fitStatus" class="status">
+            <strong>Bundle Fit</strong>
+            Run the planner to see if both loads fit within the shift.
+          </div>
+
+          <div class="footerNote">
+            Note: fuel/tolls are optional adjustments. Brokerage buy typically already accounts for carrier operating costs.
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div id="map"></div>
+      </section>
+    </main>
+  </section>
+
+  <!-- GTM VIEW -->
+  <section id="gtm" class="view hidden" style="max-width:1600px;margin:24px auto;padding:0 16px;">
+
+    <div class="card" style="margin-bottom:16px;">
+      <div class="cardHeader">
+        <div>
+          <h2>1) Carrier Route Guiding (On-platform)</h2>
+          <div class="sub">Prototype UI for guiding carriers to the best short-haul bundle. (No live CHR data connected.)</div>
+        </div>
+      </div>
+      <div class="pad">
+        <div class="panelGrid">
+          <div>
+            <label>Carrier (MC / Name)</label>
+            <input id="carrierId" placeholder="e.g., MC 123456 • ABC Trucking" />
+          </div>
+          <div>
+            <label>Trailer Type</label>
+            <select id="trailerType">
+              <option value="dry" selected>Dry Van</option>
+              <option value="reefer">Reefer</option>
+              <option value="flat">Flatbed</option>
+            </select>
+          </div>
+          <div>
+            <label>Tractor Start (City, State)</label>
+            <input id="tractorStart" placeholder="e.g., Chicago, IL" value="Chicago, IL" />
+          </div>
+          <div>
+            <label>Availability Window (hrs)</label>
+            <input id="availHrs" type="number" min="1" step="0.5" value="10" />
+          </div>
+        </div>
+
+        <div class="pillRow">
+          <div class="pill">Guides to bundles</div>
+          <div class="pill">Reduces deadhead</div>
+          <div class="pill">Improves service + cost</div>
+        </div>
+
+        <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;">
+          <button id="guideBtn" class="miniBtn">Generate Route Guide (prototype)</button>
+          <button id="copyCarrierPitch" class="secondary" style="padding:10px 12px;border-radius:12px;">Copy Carrier Pitch</button>
+        </div>
+
+        <div style="margin-top:12px;">
+          <div class="sectionTitle">Route Guide Output</div>
+          <div id="routeGuideOut" class="outBox">Enter a carrier + tractor start, then click Generate. This will create a recommended bundle summary using the Planner inputs above.</div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Carrier Intel: Highway + GenLogs (Prototype) -->
+    <div class="card" style="margin-bottom:16px;">
+      <div class="cardHeader">
+        <div>
+          <h2>1.5) Carrier Intel — Highway & GenLogs (prototype)</h2>
+          <div class="sub">Enter MC/DOT to preview fleet size, trailer mix, lanes, and coverage. This is a UI + logic stub — wire to approved APIs when available.</div>
+        </div>
+      </div>
+      <div class="pad">
+        <div class="panelGrid">
+          <div>
+            <label>MC or DOT</label>
+            <input id="intelMc" placeholder="e.g., MC 123456 or DOT 987654" />
+          </div>
+          <div>
+            <label>Data source</label>
+            <select id="intelSource">
+              <option value="both" selected>Highway + GenLogs</option>
+              <option value="highway">Highway only</option>
+              <option value="genlogs">GenLogs only</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;">
+          <button id="runIntel" class="miniBtn">Lookup Carrier Intel (prototype)</button>
+          <button id="copyIntel" class="secondary" style="padding:10px 12px;border-radius:12px;">Copy Intel</button>
+        </div>
+
+        <div style="margin-top:12px;">
+          <div class="sectionTitle">Carrier Intel Output</div>
+          <div id="intelOut" class="outBox">Enter MC/DOT and click Lookup. This will show fleet size, trailer mix, home base, coverage states, and top lanes.</div>
+        </div>
+
+        <div class="footerNote">Note: Real Highway/GenLogs data requires licensed APIs + auth. This prototype uses mock data to prove workflow and UI.</div>
+      </div>
+    </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+      <div class="cardHeader">
+        <div>
+          <h2>2) Market Prioritization (editable shortlist)</h2>
+          <div class="sub">A simple, screenshot-ready view for SR leaders: where we launch first and why.</div>
+        </div>
+      </div>
+      <div class="pad">
+        <div class="panelGrid">
+          <div>
+            <label>Market #1</label>
+            <input id="mkt1" value="Chicago, IL" />
+            <label style="margin-top:8px;">Reason / Signal</label>
+            <input id="why1" value="Dense freight, tight turns, strong carrier pool" />
+          </div>
+          <div>
+            <label>Market #2</label>
+            <input id="mkt2" value="Dallas–Fort Worth, TX" />
+            <label style="margin-top:8px;">Reason / Signal</label>
+            <input id="why2" value="High volume + regionalization; day-cab ecosystem" />
+          </div>
+          <div>
+            <label>Market #3</label>
+            <input id="mkt3" value="Atlanta, GA" />
+            <label style="margin-top:8px;">Reason / Signal</label>
+            <input id="why3" value="Hub market; service wins convert to share" />
+          </div>
+          <div>
+            <label>Market #4</label>
+            <input id="mkt4" value="Los Angeles / Inland Empire, CA" />
+            <label style="margin-top:8px;">Reason / Signal</label>
+            <input id="why4" value="Port/warehouse turns; toll/fuel controls matter" />
+          </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="panelGrid">
+          <div>
+            <label>Scoring weights (0–10)</label>
+            <div class="row3">
+              <div><label style="margin-top:0;">Volume</label><input id="wVol" type="number" min="0" max="10" value="8" /></div>
+              <div><label style="margin-top:0;">Margin</label><input id="wMar" type="number" min="0" max="10" value="7" /></div>
+              <div><label style="margin-top:0;">Service pain</label><input id="wSvc" type="number" min="0" max="10" value="6" /></div>
+            </div>
+          </div>
+          <div>
+            <label>Notes for leadership</label>
+            <input id="mktNote" value="Start with 2 markets, prove bundle adoption + cost vs DAT improvements, then scale to 6 markets." />
+          </div>
+        </div>
+
+        <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;">
+          <button id="mktSummaryBtn" class="miniBtn">Generate Market Summary (prototype)</button>
+          <button id="copyMktSummary" class="secondary" style="padding:10px 12px;border-radius:12px;">Copy Summary</button>
+        </div>
+
+        <div style="margin-top:12px;">
+          <div class="sectionTitle">Market Summary</div>
+          <div id="mktOut" class="outBox">Edit markets + reasons, then generate a one-paragraph summary you can paste into a deck or email.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+      <div class="cardHeader">
+        <div>
+          <h2>3) 30-Day Launch Checklist (screenshot-ready)</h2>
+          <div class="sub">A crisp operating plan: what we do in the first 30 days to generate value early.</div>
+        </div>
+      </div>
+      <div class="pad">
+        <div class="panelGrid">
+          <div>
+            <div class="sectionTitle">Days 1–7: Stand up</div>
+            <div class="checkRow"><input id="c1" type="checkbox" /><div class="small"><strong>Pick launch markets + success metrics</strong><br/>Define bundle adoption %, AGP lift, cost vs DAT target, service targets.</div></div>
+            <div class="checkRow"><input id="c2" type="checkbox" /><div class="small"><strong>Carrier pool build</strong><br/>Identify top 50 short-haul carriers; set route-guiding cadence.</div></div>
+            <div class="checkRow"><input id="c3" type="checkbox" /><div class="small"><strong>Pricing posture</strong><br/>Set day-rate / hourly rules + detention/drop policies.</div></div>
+          </div>
+          <div>
+            <div class="sectionTitle">Days 8–15: Prove</div>
+            <div class="checkRow"><input id="c4" type="checkbox" /><div class="small"><strong>Bundle lane playbooks</strong><br/>Publish 10 repeatable bundles per market and assign owners.</div></div>
+            <div class="checkRow"><input id="c5" type="checkbox" /><div class="small"><strong>Commercial enablement</strong><br/>Scripts + objection handling + target customers.</div></div>
+            <div class="checkRow"><input id="c6" type="checkbox" /><div class="small"><strong>First wins</strong><br/>Close first 20 bundles; capture before/after metrics.</div></div>
+          </div>
+          <div>
+            <div class="sectionTitle">Days 16–30: Scale</div>
+            <div class="checkRow"><input id="c7" type="checkbox" /><div class="small"><strong>Route-guiding rhythm</strong><br/>Daily carrier recommendations; reduce 24-hr bounce / declines.</div></div>
+            <div class="checkRow"><input id="c8" type="checkbox" /><div class="small"><strong>Ops rules</strong><br/>Interleaving approvals, trailer drop rules, exception workflows.</div></div>
+            <div class="checkRow"><input id="c9" type="checkbox" /><div class="small"><strong>Exec readout</strong><br/>Weekly dashboard: volume, AGP, cost vs DAT, service, utilization.</div></div>
+          </div>
+          <div>
+            <div class="sectionTitle">Owner + cadence</div>
+            <label style="margin-top:8px;">Program owner</label>
+            <input id="owner" placeholder="e.g., Short Haul GM / Ops Lead" />
+            <label>Weekly exec email audience</label>
+            <input id="aud" placeholder="e.g., VP NAST, Regional Leaders, Sales Leaders" />
+            <label>Notes</label>
+            <input id="launchNotes" value="Focus on value early: tighter turns + carrier guidance + cost discipline." />
+          </div>
+        </div>
+
+        <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;">
+          <button id="checklistBtn" class="miniBtn">Generate 30-Day Plan Summary</button>
+          <button id="copyChecklist" class="secondary" style="padding:10px 12px;border-radius:12px;">Copy Summary</button>
+        </div>
+
+        <div style="margin-top:12px;">
+          <div class="sectionTitle">30-Day Plan Summary</div>
+          <div id="checkOut" class="outBox">Check off items above, then generate a summary you can paste into your promotion packet or deck.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+      <div class="cardHeader">
+        <div>
+          <h2>4) Executive Dashboard (prototype impact estimator)</h2>
+          <div class="sub">Bottom-line visibility: margin, cost vs DAT, service, and utilization. (Uses assumptions — not live CHR data.)</div>
+        </div>
+      </div>
+      <div class="pad">
+        <div class="panelGrid">
+          <div>
+            <label>Baseline DAT variance (%)</label>
+            <input id="baseDat" type="number" step="0.1" value="-5.7" />
+          </div>
+          <div>
+            <label>Target bundle adoption (%)</label>
+            <input id="bundleAdopt" type="number" min="0" max="100" step="1" value="15" />
+          </div>
+          <div>
+            <label>Expected AGP lift per bundled load ($)</label>
+            <input id="agpLift" type="number" min="0" step="1" value="35" />
+          </div>
+          <div>
+            <label>Assumed short-haul loads/day</label>
+            <input id="assumedLoads" type="number" min="0" step="1" value="500" />
+          </div>
+        </div>
+
+        <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;">
+          <button id="impactBtn" class="miniBtn">Estimate Impact</button>
+        </div>
+
+        <div class="kpis" style="margin-top:12px;">
+          <div class="kpi"><div class="label">Bundled Loads (est.)</div><div id="kpiBundles" class="value">—</div></div>
+          <div class="kpi"><div class="label">AGP Lift (est.)</div><div id="kpiAgpLift" class="value">—</div></div>
+          <div class="kpi"><div class="label">Cost vs DAT Direction</div><div id="kpiDatDir" class="value" style="font-size:14px;">—</div></div>
+          <div class="kpi"><div class="label">Service / Utilization</div><div id="kpiUtil" class="value" style="font-size:14px;">—</div></div>
+        </div>
+
+        <div class="chips" style="margin-top:10px;">
+          <div class="chip">Margin & AGP</div>
+          <div class="chip">Cost vs DAT</div>
+          <div class="chip">Service + OTP</div>
+          <div class="chip">Utilization</div>
+    </div>
+
+    <!-- COVERAGE INTELLIGENCE (Highway + GenLogs) -->
+    <div class="card" style="margin-bottom:16px;">
+      <div class="cardHeader">
+        <div>
+          <h2>5) Coverage Intelligence (Highway + GenLogs)</h2>
+          <div class="sub">Quick, lightweight place to capture carrier safety/identity signals (Highway) and tracking/ELD signals (GenLogs) to support fleet fit + coverage confidence. (Manual entry / CSV import in this prototype.)</div>
+        </div>
+      </div>
+      <div class="pad">
+        <div class="panelGrid">
+          <div>
+            <label>Carrier MC (key)</label>
+            <input id="covMc" placeholder="e.g., 123456" />
+          </div>
+          <div>
+            <label>Carrier Name</label>
+            <input id="covName" placeholder="e.g., ABC Trucking" />
+          </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="panelGrid">
+          <div>
+            <div class="sectionTitle">Highway (identity / risk)</div>
+            <div class="row">
+              <div>
+                <label>Highway Status</label>
+                <select id="hwStatus">
+                  <option value="Verified">Verified</option>
+                  <option value="Needs Review">Needs Review</option>
+                  <option value="High Risk">High Risk</option>
+                  <option value="Unknown" selected>Unknown</option>
+                </select>
+              </div>
+              <div>
+                <label>Authority Age (months)</label>
+                <input id="hwAuthority" type="number" min="0" step="1" value="0" />
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <label>Insurance (OK / Expiring / Unknown)</label>
+                <select id="hwInsurance">
+                  <option value="OK">OK</option>
+                  <option value="Expiring">Expiring</option>
+                  <option value="Unknown" selected>Unknown</option>
+                </select>
+              </div>
+              <div>
+                <label>Fraud Flags (comma separated)</label>
+                <input id="hwFlags" placeholder="e.g., address mismatch, phone swap" />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="sectionTitle">GenLogs (tracking / compliance)</div>
+            <div class="row">
+              <div>
+                <label>Tracking Capability</label>
+                <select id="glTrack">
+                  <option value="ELD/GenLogs">ELD/GenLogs</option>
+                  <option value="MacroPoint/Other">MacroPoint/Other</option>
+                  <option value="No Tracking">No Tracking</option>
+                  <option value="Unknown" selected>Unknown</option>
+                </select>
+              </div>
+              <div>
+                <label>Tracking Compliance (%)</label>
+                <input id="glComp" type="number" min="0" max="100" step="1" value="0" />
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <label>Fleet Size (trucks)</label>
+                <input id="glFleet" type="number" min="0" step="1" value="0" />
+              </div>
+              <div>
+                <label>Coverage Notes</label>
+                <input id="glNotes" placeholder="e.g., strong Chicagoland day-cab, prefers drop" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;">
+          <button id="covSaveBtn" class="miniBtn">Save / Update Carrier</button>
+          <button id="covLookupBtn" class="secondary" style="padding:10px 12px;border-radius:12px;">Lookup MC</button>
+          <button id="covCopyBtn" class="secondary" style="padding:10px 12px;border-radius:12px;">Copy Coverage Summary</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="panelGrid">
+          <div>
+            <div class="sectionTitle">CSV Import (optional)</div>
+            <div class="small">Upload a CSV with headers: <strong>mc,name,hw_status,authority_months,insurance,flags,track,compliance,fleet,notes</strong></div>
+            <input id="covCsv" type="file" accept=".csv" style="margin-top:10px;" />
+          </div>
+          <div>
+            <div class="sectionTitle">Selected Carrier Summary</div>
+            <div id="covOut" class="outBox">Save a carrier record or lookup by MC to see a summary here.</div>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+        <div class="sectionTitle">Coverage Snapshot (this session)</div>
+        <div id="covTable" class="outBox">No carriers saved yet.</div>
+
+        <div class="footerNote" style="margin-top:10px;">
+          Integration note: pulling live Highway / GenLogs data typically requires approved vendor access + authentication. In production, this module would call internal APIs (server-side) to avoid browser CORS and protect credentials.
+        </div>
+      </div>
+    </div>
+
+    <div class="footerNote" style="margin:10px 2px 24px;">
+      Data integrations note: connecting to Navisphere Carrier or internal CHR systems requires approved APIs/authentication — this prototype is designed to show the GTM operating model and leadership KPIs.
+    </div>
+  </section>
+
+  <script>
+    // -------------------------
+    // Map
+    // -------------------------
+    const map = L.map('map', { zoomControl: true }).setView([41.8781, -87.6298], 7);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    let routeLayer = null;
+    let markers = [];
+
+    function clearMap() {
+      if (routeLayer) { map.removeLayer(routeLayer); routeLayer = null; }
+      markers.forEach(m => map.removeLayer(m));
+      markers = [];
+    }
+
+    const fmtHours = (h) => {
+      const totalMin = Math.round(h * 60);
+      const hh = Math.floor(totalMin / 60);
+      const mm = totalMin % 60;
+      return `${hh}h ${String(mm).padStart(2,'0')}m`;
+    };
+
+    const miles = (meters) => meters / 1609.344;
+
+    async function geocode(place) {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(place)}`;
+      const res = await fetch(url, { headers: { 'Accept': 'application/json' } });
+      if (!res.ok) throw new Error('Geocoding failed');
+      const data = await res.json();
+      if (!data?.length) throw new Error(`Could not find: ${place}`);
+      return { lat: parseFloat(data[0].lat), lon: parseFloat(data[0].lon), label: place };
+    }
+
+    async function osrmRoute(coords) {
+      const coordStr = coords.map(c => `${c.lon},${c.lat}`).join(';');
+      const url = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('Routing failed');
+      const data = await res.json();
+      if (!data?.routes?.length) throw new Error('No route found');
+      const r = data.routes[0];
+      return { durationSec: r.duration, distanceM: r.distance, geometry: r.geometry };
+    }
+
+    function setStatus(kind, title, lines) {
+      const el = document.getElementById('fitStatus');
+      el.className = `status ${kind}`;
+      el.innerHTML = `<strong>${title}</strong><div class="small">${lines.join('<br/>')}</div>`;
+    }
+
+    function priceSuggestion(totalHours) {
+      const costPerHr = parseFloat(document.getElementById('costPerHr').value || '0');
+      const mode = document.getElementById('pricingMode').value;
+      const margin = 0.22;
+
+      if (mode === 'hourly') {
+        const gross = totalHours * costPerHr * (1 + margin);
+        return `Hourly est: $${gross.toFixed(0)} total`;
+      }
+
+      const shift = parseFloat(document.getElementById('shiftHrs').value || '10');
+      const dayCost = shift * costPerHr;
+      const gross = dayCost * (1 + margin);
+      const days = Math.max(1, totalHours / shift);
+      const bundle = gross * days;
+      return `Daily est: $${bundle.toFixed(0)} (${days.toFixed(1)} day(s))`;
+    }
+
+    function permutations(arr) {
+      if (arr.length <= 1) return [arr];
+      const out = [];
+      for (let i = 0; i < arr.length; i++) {
+        const rest = arr.slice(0, i).concat(arr.slice(i + 1));
+        for (const p of permutations(rest)) out.push([arr[i], ...p]);
+      }
+      return out;
+    }
+
+    function feasibleOrders() {
+      const perms = permutations([0,1,2,3]);
+      return perms.filter(p => p.indexOf(0) < p.indexOf(1) && p.indexOf(2) < p.indexOf(3));
+    }
+
+    function syncBanner() {
+      const on = !!document.getElementById('allowInterleave')?.checked;
+      document.getElementById('interleaveBanner').style.display = on ? 'block' : 'none';
+    }
+
+    function computeVariableCost(totalMiles) {
+      const diesel = parseFloat(document.getElementById('dieselPrice').value || '0');
+      const mpg = Math.max(0.1, parseFloat(document.getElementById('mpg').value || '7'));
+      const tolls = parseFloat(document.getElementById('tolls').value || '0');
+      const gallons = totalMiles / mpg;
+      const fuel = gallons * diesel;
+      return { fuel, tolls, total: fuel + tolls };
+    }
+
+    function computeAgp() {
+      const buyA = parseFloat(document.getElementById('buyA').value || '0');
+      const buyB = parseFloat(document.getElementById('buyB').value || '0');
+      const sellA = parseFloat(document.getElementById('sellA').value || '0');
+      const sellB = parseFloat(document.getElementById('sellB').value || '0');
+      const buyTotal = buyA + buyB;
+      const sellTotal = sellA + sellB;
+      const agp = sellTotal - buyTotal;
+      return { buyTotal, sellTotal, agp };
+    }
+
+    async function evaluate() {
+      const pickAStr = document.getElementById('pickA').value.trim();
+      const dropAStr = document.getElementById('dropA').value.trim();
+      const pickBStr = document.getElementById('pickB').value.trim();
+      const dropBStr = document.getElementById('dropB').value.trim();
+
+      const baseLoadHrs = parseFloat(document.getElementById('loadHrs').value || '2');
+      const baseUnloadHrs = parseFloat(document.getElementById('unloadHrs').value || '2');
+      const shiftHrs = parseFloat(document.getElementById('shiftHrs').value || '10');
+      const traffic = parseFloat(document.getElementById('trafficFactor').value || '1.0');
+      const allowInterleave = !!document.getElementById('allowInterleave')?.checked;
+
+      // Drop trailer toggles (if ON => that dwell = 0)
+      const loadA_pick = document.getElementById('dropShipA').checked ? 0 : baseLoadHrs;
+      const loadA_drop = document.getElementById('dropConsA').checked ? 0 : baseUnloadHrs;
+      const loadB_pick = document.getElementById('dropShipB').checked ? 0 : baseLoadHrs;
+      const loadB_drop = document.getElementById('dropConsB').checked ? 0 : baseUnloadHrs;
+
+      if (!pickAStr || !dropAStr || !pickBStr || !dropBStr) {
+        setStatus('warn', 'Missing inputs', ['Please enter Pickup/Drop for Load A and Load B.']);
+        return;
+      }
+
+      try {
+        setStatus('', 'Working…', ['Geocoding locations and building optimized route.']);
+        document.getElementById('runBtn').disabled = true;
+        clearMap();
+
+        const [pA, dA, pB, dB] = await Promise.all([
+          geocode(pickAStr),
+          geocode(dropAStr),
+          geocode(pickBStr),
+          geocode(dropBStr)
+        ]);
+
+        const points = [pA, dA, pB, dB];
+        const labels = ['Pickup A', 'Drop A', 'Pickup B', 'Drop B'];
+
+        const orders = allowInterleave
+          ? feasibleOrders()
+          : [
+              [0,1,2,3],
+              [2,3,0,1],
+            ];
+
+        let best = null;
+        for (const order of orders) {
+          const seq = order.map(i => points[i]);
+          const r = await osrmRoute(seq);
+          const driveHrs = (r.durationSec / 3600) * traffic;
+          const totalMi = miles(r.distanceM);
+          const score = { order, route: r, driveHrs, totalMi };
+
+          if (!best) best = score;
+          else if (score.driveHrs < best.driveHrs || (score.driveHrs === best.driveHrs && score.totalMi < best.totalMi)) best = score;
+        }
+
+        if (!best) throw new Error('No feasible route found');
+
+        const handlingHrs = loadA_pick + loadA_drop + loadB_pick + loadB_drop;
+        const totalHrs = best.driveHrs + handlingHrs;
+
+        document.getElementById('routeOrder').textContent = best.order.map(i => labels[i]).join(' → ');
+        document.getElementById('totalTime').textContent = fmtHours(totalHrs);
+        document.getElementById('totalMiles').textContent = `${best.totalMi.toFixed(0)} mi`;
+        document.getElementById('suggestedPrice').textContent = priceSuggestion(totalHrs);
+
+        const agp = computeAgp();
+        document.getElementById('buyTotal').textContent = `$${agp.buyTotal.toFixed(0)}`;
+        document.getElementById('sellTotal').textContent = `$${agp.sellTotal.toFixed(0)}`;
+        document.getElementById('agpTotal').textContent = `$${agp.agp.toFixed(0)}`;
+
+        const vc = computeVariableCost(best.totalMi);
+        const netAfter = agp.agp - vc.total;
+        document.getElementById('netAfterVar').textContent = `$${netAfter.toFixed(0)} (fuel+tolls ~$${vc.total.toFixed(0)})`;
+
+        const dwellNote = `Dwell used: A(P:${loadA_pick}h D:${loadA_drop}h) • B(P:${loadB_pick}h D:${loadB_drop}h)`;
+        if (totalHrs <= shiftHrs) {
+          setStatus('ok', 'Yes — Bundle fits in the shift', [
+            `Total time: ${fmtHours(totalHrs)} within a ${shiftHrs}h shift.`,
+            `Drive (traffic-adjusted): ${fmtHours(best.driveHrs)} • Handling: ${fmtHours(handlingHrs)}.`,
+            dwellNote,
+            allowInterleave ? 'Interleaving ON — best valid order selected.' : 'Interleaving OFF — best A→B vs B→A selected.'
+          ]);
+        } else {
+          const over = totalHrs - shiftHrs;
+          setStatus('bad', 'No — Exceeds the shift', [
+            `Total time: ${fmtHours(totalHrs)} (over by ${fmtHours(over)}).`,
+            dwellNote,
+            allowInterleave ? 'Interleaving ON — even best multi-stop order didn’t fit.' : 'Tip: turn ON interleaving to test multi-stop sequences.'
+          ]);
+        }
+
+        routeLayer = L.geoJSON(best.route.geometry, { style: { weight: 6, opacity: 0.85 } }).addTo(map);
+
+        best.order.forEach((idx) => {
+          const p = points[idx];
+          const m = L.marker([p.lat, p.lon]).addTo(map).bindPopup(`<b>${labels[idx]}</b><br/>${p.label}`);
+          markers.push(m);
+        });
+
+        map.fitBounds(routeLayer.getBounds().pad(0.2));
+
+      } catch (err) {
+        console.error(err);
+        setStatus('warn', 'Could not compute route', [
+          String(err.message || err),
+          'Try a more specific city/state (e.g., “Romeoville, IL”).'
+        ]);
+      } finally {
+        document.getElementById('runBtn').disabled = false;
+      }
+    }
+
+    // -------------------------
+    // Wire up Planner
+    // -------------------------
+    document.getElementById('runBtn').addEventListener('click', evaluate);
+
+    document.getElementById('swapBtn').addEventListener('click', () => {
+      const pickA = document.getElementById('pickA');
+      const dropA = document.getElementById('dropA');
+      const pickB = document.getElementById('pickB');
+      const dropB = document.getElementById('dropB');
+      const t1 = pickA.value, t2 = dropA.value;
+      pickA.value = pickB.value; dropA.value = dropB.value;
+      pickB.value = t1; dropB.value = t2;
+
+      const buyA = document.getElementById('buyA');
+      const buyB = document.getElementById('buyB');
+      const sellA = document.getElementById('sellA');
+      const sellB = document.getElementById('sellB');
+      const tb = buyA.value, ts = sellA.value;
+      buyA.value = buyB.value; sellA.value = sellB.value;
+      buyB.value = tb; sellB.value = ts;
+
+      const dsA = document.getElementById('dropShipA');
+      const dcA = document.getElementById('dropConsA');
+      const dsB = document.getElementById('dropShipB');
+      const dcB = document.getElementById('dropConsB');
+      const tds = dsA.checked, tdc = dcA.checked;
+      dsA.checked = dsB.checked; dcA.checked = dcB.checked;
+      dsB.checked = tds; dcB.checked = tdc;
+    });
+
+    document.getElementById('resetBtn').addEventListener('click', () => {
+      document.getElementById('pickA').value = 'Joliet, IL';
+      document.getElementById('dropA').value = 'Chicago, IL';
+      document.getElementById('pickB').value = 'Romeoville, IL';
+      document.getElementById('dropB').value = 'Madison, WI';
+
+      document.getElementById('buyA').value = 310;
+      document.getElementById('buyB').value = 350;
+      document.getElementById('sellA').value = 0;
+      document.getElementById('sellB').value = 0;
+
+      document.getElementById('dropShipA').checked = false;
+      document.getElementById('dropConsA').checked = false;
+      document.getElementById('dropShipB').checked = false;
+      document.getElementById('dropConsB').checked = false;
+
+      document.getElementById('loadHrs').value = 2;
+      document.getElementById('unloadHrs').value = 2;
+      document.getElementById('shiftHrs').value = 10;
+      document.getElementById('trafficFactor').value = '1.20';
+      document.getElementById('costPerHr').value = 75;
+      document.getElementById('pricingMode').value = 'daily';
+
+      document.getElementById('dieselPrice').value = 3.46;
+      document.getElementById('mpg').value = 7.0;
+      document.getElementById('tolls').value = 0;
+
+      document.getElementById('allowInterleave').checked = false;
+      syncBanner();
+
+      clearMap();
+      document.getElementById('routeOrder').textContent = '—';
+      document.getElementById('totalTime').textContent = '—';
+      document.getElementById('totalMiles').textContent = '—';
+      document.getElementById('suggestedPrice').textContent = '—';
+      document.getElementById('buyTotal').textContent = '—';
+      document.getElementById('sellTotal').textContent = '—';
+      document.getElementById('agpTotal').textContent = '—';
+      document.getElementById('netAfterVar').textContent = '—';
+
+      setStatus('', 'Bundle Fit', ['Run the planner to see if both loads fit within the shift.']);
+      map.setView([41.8781, -87.6298], 7);
+    });
+
+    document.getElementById('allowInterleave').addEventListener('change', () => {
+      syncBanner();
+    });
+
+    // -------------------------
+    // Tabs
+    // -------------------------
+    const tabPlanner = document.getElementById('tabPlanner');
+    const tabGtm = document.getElementById('tabGtm');
+    const viewPlanner = document.getElementById('planner');
+    const viewGtm = document.getElementById('gtm');
+
+    function setActiveTab(which){
+      const isPlanner = which === 'planner';
+      tabPlanner.classList.toggle('active', isPlanner);
+      tabGtm.classList.toggle('active', !isPlanner);
+      tabPlanner.setAttribute('aria-selected', String(isPlanner));
+      tabGtm.setAttribute('aria-selected', String(!isPlanner));
+      viewPlanner.classList.toggle('hidden', !isPlanner);
+      viewGtm.classList.toggle('hidden', isPlanner);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    tabPlanner.addEventListener('click', () => setActiveTab('planner'));
+    tabGtm.addEventListener('click', () => setActiveTab('gtm'));
+
+    // -------------------------
+    // GTM helpers
+    // -------------------------
+    function getPlannerSnapshot(){
+      return {
+        pickA: document.getElementById('pickA').value.trim(),
+        dropA: document.getElementById('dropA').value.trim(),
+        pickB: document.getElementById('pickB').value.trim(),
+        dropB: document.getElementById('dropB').value.trim(),
+        routeOrder: document.getElementById('routeOrder').textContent,
+        totalTime: document.getElementById('totalTime').textContent,
+        totalMiles: document.getElementById('totalMiles').textContent,
+        suggestedPrice: document.getElementById('suggestedPrice').textContent,
+        buyTotal: document.getElementById('buyTotal').textContent,
+        sellTotal: document.getElementById('sellTotal').textContent,
+        agpTotal: document.getElementById('agpTotal').textContent,
+        netAfterVar: document.getElementById('netAfterVar').textContent,
+      };
+    }
+
+    document.getElementById('guideBtn').addEventListener('click', () => {
+      const snap = getPlannerSnapshot();
+      const carrier = (document.getElementById('carrierId').value || 'Carrier (not specified)').trim();
+      const tractorStart = (document.getElementById('tractorStart').value || 'Start (not specified)').trim();
+      const trailer = document.getElementById('trailerType').value;
+      const avail = parseFloat(document.getElementById('availHrs').value || '10');
+
+      const txt = [
+        `ROUTE GUIDE (Prototype)`,
+        `Carrier: ${carrier}`,
+        `Tractor start: ${tractorStart} • Trailer: ${trailer.toUpperCase()} • Availability: ${avail}h`,
+        ``,
+        `Recommended bundle:`,
+        `  Load A: ${snap.pickA} → ${snap.dropA}`,
+        `  Load B: ${snap.pickB} → ${snap.dropB}`,
+        `  Best stop order: ${snap.routeOrder}`,
+        `  Time / Miles: ${snap.totalTime} • ${snap.totalMiles}`,
+        ``,
+        `Commercial lens (optional):`,
+        `  Suggested price: ${snap.suggestedPrice}`,
+        `  Buy: ${snap.buyTotal} • Sell: ${snap.sellTotal} • AGP: ${snap.agpTotal}`,
+        `  Net after fuel+tolls: ${snap.netAfterVar}`,
+        ``,
+        `Why it fits: lower empty miles, tighter turn time, better service consistency.`
+      ].join('\n');
+
+      document.getElementById('routeGuideOut').textContent = txt;
+    });
+
+    document.getElementById('copyCarrierPitch').addEventListener('click', async () => {
+      const snap = getPlannerSnapshot();
+      const msg = `We have a short-haul bundle that keeps you moving with minimal empty miles: ${snap.pickA}→${snap.dropA} + ${snap.pickB}→${snap.dropB}. Best sequence: ${snap.routeOrder}. Estimated ${snap.totalTime} and ${snap.totalMiles}. If you're available today, we can line you up on this pattern.`;
+      try{ await navigator.clipboard.writeText(msg); }catch(e){}
+    });
+
+    // -------------------------
+    // Carrier Intel (Highway + GenLogs) — Prototype
+    // -------------------------
+    function mockHighway(mc){
+      return {
+        source: 'Highway',
+        mc,
+        fleetSize: 42,
+        powerUnits: 38,
+        trailers: { dry: 28, reefer: 8, flat: 2 },
+        homeBase: 'Chicagoland, IL',
+        coverage: ['IL','WI','IN','MI','IA'],
+        topLanes: ['IL→WI', 'IL→IN', 'IL→MI'],
+        safetyScore: 'A-'
+      };
+    }
+    function mockGenLogs(mc){
+      return {
+        source: 'GenLogs',
+        mc,
+        recentMoves: 312,
+        dominantRegions: ['Midwest', 'Upper Midwest'],
+        timeOfDayBias: 'Day-cab / daylight ops',
+        dwellAvg: '1.8h',
+        onTime: '96%'
+      };
+    }
+    function formatIntel(hw, gl){
+      const lines = [];
+      if (hw){
+        lines.push(`HIGHWAY`);
+        lines.push(`MC: ${hw.mc}`);
+        lines.push(`Fleet: ${hw.fleetSize} trucks (${hw.powerUnits} power units)`);
+        lines.push(`Trailers: Dry ${hw.trailers.dry}, Reefer ${hw.trailers.reefer}, Flat ${hw.trailers.flat}`);
+        lines.push(`Home base: ${hw.homeBase}`);
+        lines.push(`Coverage: ${hw.coverage.join(', ')}`);
+        lines.push(`Top lanes: ${hw.topLanes.join(' | ')}`);
+        lines.push(`Safety: ${hw.safetyScore}`);
+        lines.push('');
+      }
+      if (gl){
+        lines.push(`GENLOGS`);
+        lines.push(`Recent moves: ${gl.recentMoves}`);
+        lines.push(`Dominant regions: ${gl.dominantRegions.join(', ')}`);
+        lines.push(`Operating pattern: ${gl.timeOfDayBias}`);
+        lines.push(`Avg dwell: ${gl.dwellAvg}`);
+        lines.push(`On-time: ${gl.onTime}`);
+        lines.push('');
+      }
+      lines.push('Use case: Match bundles to fleets that already live in these lanes and time windows.');
+      return lines.join('\n');
+    }
+
+    document.getElementById('runIntel').addEventListener('click', () => {
+      const mc = (document.getElementById('intelMc').value || '').trim();
+      const src = document.getElementById('intelSource').value;
+      if (!mc){
+        document.getElementById('intelOut').textContent = 'Please enter an MC or DOT.';
+        return;
+      }
+      let hw = null, gl = null;
+      if (src === 'both' || src === 'highway') hw = mockHighway(mc);
+      if (src === 'both' || src === 'genlogs') gl = mockGenLogs(mc);
+      document.getElementById('intelOut').textContent = formatIntel(hw, gl);
+    });
+
+    document.getElementById('copyIntel').addEventListener('click', async () => {
+      try{ await navigator.clipboard.writeText(document.getElementById('intelOut').textContent); }catch(e){}
+    });
+
+    document.getElementById('mktSummaryBtn').addEventListener('click', () => {
+      const m = [
+        { name: document.getElementById('mkt1').value.trim(), why: document.getElementById('why1').value.trim() },
+        { name: document.getElementById('mkt2').value.trim(), why: document.getElementById('why2').value.trim() },
+        { name: document.getElementById('mkt3').value.trim(), why: document.getElementById('why3').value.trim() },
+        { name: document.getElementById('mkt4').value.trim(), why: document.getElementById('why4').value.trim() },
+      ].filter(x => x.name);
+      const note = (document.getElementById('mktNote').value || '').trim();
+      const wVol = document.getElementById('wVol').value;
+      const wMar = document.getElementById('wMar').value;
+      const wSvc = document.getElementById('wSvc').value;
+
+      const lines = [];
+      lines.push(`MARKET PRIORITIZATION (Prototype)`);
+      lines.push(`Scoring weights: Volume ${wVol}/10 • Margin ${wMar}/10 • Service pain ${wSvc}/10`);
+      lines.push('');
+      m.forEach((x, i) => lines.push(`${i+1}. ${x.name} — ${x.why}`));
+      if (note) {
+        lines.push('');
+        lines.push(`Leadership note: ${note}`);
+      }
+      document.getElementById('mktOut').textContent = lines.join('\n');
+    });
+
+    document.getElementById('copyMktSummary').addEventListener('click', async () => {
+      try{ await navigator.clipboard.writeText(document.getElementById('mktOut').textContent); }catch(e){}
+    });
+
+    document.getElementById('checklistBtn').addEventListener('click', () => {
+      const owner = (document.getElementById('owner').value || 'Program owner TBD').trim();
+      const aud = (document.getElementById('aud').value || 'Exec audience TBD').trim();
+      const notes = (document.getElementById('launchNotes').value || '').trim();
+
+      const tasks = [
+        { id:'c1', text:'Pick launch markets + success metrics' },
+        { id:'c2', text:'Carrier pool build' },
+        { id:'c3', text:'Pricing posture' },
+        { id:'c4', text:'Bundle lane playbooks' },
+        { id:'c5', text:'Commercial enablement' },
+        { id:'c6', text:'First wins (capture before/after metrics)' },
+        { id:'c7', text:'Route-guiding rhythm' },
+        { id:'c8', text:'Ops rules (interleaving/drop/exceptions)' },
+        { id:'c9', text:'Exec readout (weekly dashboard)' },
+      ];
+
+      const done = tasks.filter(t => document.getElementById(t.id).checked).map(t => `✔ ${t.text}`);
+      const todo = tasks.filter(t => !document.getElementById(t.id).checked).map(t => `• ${t.text}`);
+
+      const lines = [];
+      lines.push('30-DAY SHORT HAUL LAUNCH PLAN (Prototype)');
+      lines.push(`Owner: ${owner}`);
+      lines.push(`Weekly exec email: ${aud}`);
+      if (notes) lines.push(`Notes: ${notes}`);
+      lines.push('');
+      if (done.length){
+        lines.push('Completed:');
+        lines.push(...done);
+        lines.push('');
+      }
+      lines.push('Next actions:');
+      lines.push(...todo);
+
+      document.getElementById('checkOut').textContent = lines.join('\n');
+    });
+
+    document.getElementById('copyChecklist').addEventListener('click', async () => {
+      try{ await navigator.clipboard.writeText(document.getElementById('checkOut').textContent); }catch(e){}
+    });
+
+    document.getElementById('impactBtn').addEventListener('click', () => {
+      const adopt = Math.max(0, Math.min(100, parseFloat(document.getElementById('bundleAdopt').value || '0')));
+      const lift = Math.max(0, parseFloat(document.getElementById('agpLift').value || '0'));
+      const baseDat = parseFloat(document.getElementById('baseDat').value || '0');
+      const assumed = Math.max(0, parseFloat(document.getElementById('assumedLoads').value || '0'));
+
+      const bundles = Math.round(assumed * (adopt / 100));
+      const agpLift = bundles * lift;
+
+      document.getElementById('kpiBundles').textContent = `${bundles}/day (from ${assumed} assumed)`;
+      document.getElementById('kpiAgpLift').textContent = `$${agpLift.toFixed(0)}/day`;
+
+      const improvedDat = (baseDat < 0) ? `${baseDat.toFixed(1)}% → ${(baseDat + 1.0).toFixed(1)}% (directional)` : `${baseDat.toFixed(1)}% (directional)`;
+      document.getElementById('kpiDatDir').textContent = improvedDat;
+      document.getElementById('kpiUtil').textContent = `Higher turns • fewer bounces • tighter ETA commitments`;
+    });
+
+    // -------------------------
+// Coverage Intelligence (Highway + GenLogs) – session-only store
+// -------------------------
+const coverageDB = {};
+const covKey = (v)=> String(v||'').replace(/\D/g,'').trim();
+
+function coverageSummary(c){
+  if(!c) return 'No carrier selected.';
+  const flags = (c.flags||'').trim();
+  const notes = (c.notes||'').trim();
+  return [
+    'COVERAGE SUMMARY (Prototype)',
+    `MC: ${c.mc} • ${c.name||'—'}`,
+    `Highway: ${c.hw_status||'Unknown'} • Authority: ${c.authority_months||'—'} mo • Insurance: ${c.insurance||'Unknown'}`,
+    `Flags: ${flags||'—'}`,
+    `GenLogs/Tracking: ${c.track||'Unknown'} • Compliance: ${c.compliance||'—'}% • Fleet: ${c.fleet||'—'}`,
+    `Notes: ${notes||'—'}`
+  ].join('\n');
+}
+
+function renderCoverageTable(){
+  const el = document.getElementById('covTable');
+  if(!el) return;
+  const keys = Object.keys(coverageDB);
+  if(!keys.length){ el.textContent = 'No carriers saved yet.'; return; }
+  el.textContent = keys.map(k=>{
+    const c = coverageDB[k];
+    return `${k} • ${c.name||'—'} | HW:${c.hw_status||'Unknown'} | Track:${c.track||'Unknown'} | Comp:${c.compliance||'—'}% | Fleet:${c.fleet||'—'}`;
+  }).join('\n');
+}
+
+function setCoverageOut(mc){
+  const el = document.getElementById('covOut');
+  if(!el) return;
+  const k = covKey(mc);
+  const c = coverageDB[k];
+  el.textContent = c ? coverageSummary(c) : `No record found for MC ${k||'(blank)'}.`;
+}
+
+function wireCoverage(){
+  const saveBtn = document.getElementById('covSaveBtn');
+  const lookupBtn = document.getElementById('covLookupBtn');
+  const copyBtn = document.getElementById('covCopyBtn');
+  const file = document.getElementById('covCsv');
+
+  if(saveBtn){
+    saveBtn.addEventListener('click', ()=>{
+      const mc = covKey(document.getElementById('covMc')?.value);
+      if(!mc){ setCoverageOut(''); return; }
+      const rec = {
+        mc,
+        name: (document.getElementById('covName')?.value||'').trim(),
+        hw_status: document.getElementById('hwStatus')?.value||'Unknown',
+        authority_months: parseInt(document.getElementById('hwAuthority')?.value||'0',10),
+        insurance: document.getElementById('hwInsurance')?.value||'Unknown',
+        flags: (document.getElementById('hwFlags')?.value||'').trim(),
+        track: document.getElementById('glTrack')?.value||'Unknown',
+        compliance: parseInt(document.getElementById('glComp')?.value||'0',10),
+        fleet: parseInt(document.getElementById('glFleet')?.value||'0',10),
+        notes: (document.getElementById('glNotes')?.value||'').trim(),
+      };
+      coverageDB[mc] = rec;
+      setCoverageOut(mc);
+      renderCoverageTable();
+    });
+  }
+
+  if(lookupBtn){
+    lookupBtn.addEventListener('click', ()=>{
+      const mc = covKey(document.getElementById('covMc')?.value);
+      setCoverageOut(mc);
+    });
+  }
+
+  if(copyBtn){
+    copyBtn.addEventListener('click', async ()=>{
+      const mc = covKey(document.getElementById('covMc')?.value);
+      const c = coverageDB[mc];
+      const txt = coverageSummary(c);
+      try{ await navigator.clipboard.writeText(txt);}catch(e){}
+    });
+  }
+
+  if(file){
+    file.addEventListener('change', async (e)=>{
+      const f = e.target.files?.[0]; if(!f) return;
+      const text = await f.text();
+      const lines = text.split(/\r?\n/).filter(Boolean);
+      if(lines.length<2) return;
+      const headers = lines[0].split(',').map(h=>h.trim().toLowerCase());
+      for(let i=1;i<lines.length;i++){
+        const cols = lines[i].split(',');
+        const row = {}; headers.forEach((h,idx)=>row[h]=(cols[idx]||'').trim());
+        const mc = covKey(row.mc); if(!mc) continue;
+        coverageDB[mc] = {
+          mc,
+          name: row.name||'',
+          hw_status: row.hw_status||'Unknown',
+          authority_months: parseInt(row.authority_months||'0',10),
+          insurance: row.insurance||'Unknown',
+          flags: row.flags||'',
+          track: row.track||'Unknown',
+          compliance: parseInt(row.compliance||'0',10),
+          fleet: parseInt(row.fleet||'0',10),
+          notes: row.notes||'',
+        };
+      }
+      renderCoverageTable();
+      const first = Object.keys(coverageDB)[0];
+      if(first){ const mcInput=document.getElementById('covMc'); if(mcInput) mcInput.value=first; setCoverageOut(first);} 
+      e.target.value='';
+    });
+  }
+}
+
+// init
+syncBanner();
+wireCoverage();
+evaluate();
+  </script>
+</body>
+</html>
+
+
